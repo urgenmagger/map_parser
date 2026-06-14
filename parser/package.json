@@ -1,0 +1,13 @@
+{
+  "name": "yandex-maps-parser",
+  "version": "0.1.0",
+  "private": true,
+  "description": "PoC — парсинг карточки организации Яндекс.Карт через headless-браузер",
+  "main": "yandex-probe.js",
+  "scripts": {
+    "start": "node yandex-probe.js"
+  },
+  "dependencies": {
+    "puppeteer": "^24.0.0"
+  }
+}

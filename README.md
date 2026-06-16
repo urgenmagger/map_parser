@@ -1,66 +1,94 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# Map — сервис сбора отзывов с Яндекс.Карт
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+Тестовое задание: интеграция с Яндекс.Картами. Laravel 11 + Vue 3 SPA + Puppeteer-парсер.
 
-## About Laravel
+## Быстрый старт
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
+```bash
+# 1. Клонировать репозиторий
+git clone <repo-url> && cd map
 
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
+# 2. Настроить .env
+cp .env.example .env
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
+# 3. Запустить
+docker compose up -d --build
 
-## Learning Laravel
+# 4. Установить PHP-зависимости
+docker compose exec app composer install
 
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework.
+# 5. Миграции + сид пользователя
+docker compose exec app php artisan migrate --seed
 
-You may also try the [Laravel Bootcamp](https://bootcamp.laravel.com), where you will be guided through building a modern Laravel application from scratch.
+# 6. Установить Node-зависимости и Chrome (для парсера)
+docker compose exec node npm install --prefix parser
 
-If you don't feel like reading, [Laracasts](https://laracasts.com) can help. Laracasts contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
+# 7. Собрать фронтенд
+docker compose exec node npm run build
 
-## Laravel Sponsors
+# 8. Открыть http://localhost:8080
+```
 
-We would like to extend our thanks to the following sponsors for funding Laravel development. If you are interested in becoming a sponsor, please visit the [Laravel Partners program](https://partners.laravel.com).
+## Переменные окружения
 
-### Premium Partners
+| Переменная | Назначение |
+|---|---|
+| `PARSER_HOST` | Хост парсера (в Docker: `node`) |
+| `PARSER_PORT` | Порт парсера (по умолчанию `3000`) |
 
-- **[Vehikl](https://vehikl.com/)**
-- **[Tighten Co.](https://tighten.co)**
-- **[WebReinvent](https://webreinvent.com/)**
-- **[Kirschbaum Development Group](https://kirschbaumdevelopment.com)**
-- **[64 Robots](https://64robots.com)**
-- **[Curotec](https://www.curotec.com/services/technologies/laravel/)**
-- **[Cyber-Duck](https://cyber-duck.co.uk)**
-- **[DevSquad](https://devsquad.com/hire-laravel-developers)**
-- **[Jump24](https://jump24.co.uk)**
-- **[Redberry](https://redberry.international/laravel/)**
-- **[Active Logic](https://activelogic.com)**
-- **[byte5](https://byte5.de)**
-- **[OP.GG](https://op.gg)**
+Остальные — стандартные для Laravel (DB, Sanctum, сессии).
 
-## Contributing
+## Логин
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
+```
+Email: test@example.com
+Пароль: password
+```
 
-## Code of Conduct
+## Архитектура парсера
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+```
+Laravel (PHP) → HTTP POST → Node.js server (parser/server.js)
+                            → spawn → yandex-reviews-probe.js
+                            → Puppeteer (headless Chrome)
+                            → Яндекс.Карты (/reviews/ page + API intercept)
+                            → JSON
+                            → сохранение в MySQL
+```
 
-## Security Vulnerabilities
+### Как это работает
 
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+1. Пользователь вставляет ссылку на организацию в Яндекс.Картах.
+2. Laravel вызывает Node.js HTTP-сервис (`PARSER_HOST:PARSER_PORT`).
+3. Node.js спавнит парсер с Puppeteer.
+4. Парсер открывает страницу отзывов организации, читает SSR-состояние (мета-данные: название, адрес, рейтинг, количество оценок/отзывов).
+5. Затем скроллит контейнер с отзывами и перехватывает API-запросы `fetchReview` — так собираются все отзывы (до 600).
+6. Результат возвращается в Laravel, сохраняется в таблицы `organizations` и `reviews`.
 
-## License
+### Пагинация
 
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+Все отзывы сохраняются в БД. Фронтенд запрашивает `GET /api/organizations/{id}?page=N` — Laravel отдаёт пагинированные отзывы по 50 штук без повторного парсинга.
+
+## API
+
+| Метод | Путь | Auth | Описание |
+|---|---|---|---|
+| `POST` | `/api/login` | нет | Логин `{email, password}` |
+| `GET` | `/api/me` | да | Текущий пользователь |
+| `POST` | `/api/logout` | да | Выход |
+| `POST` | `/api/organizations` | да | Добавить организацию `{url}`, запустить парсер |
+| `GET` | `/api/organizations/{id}?page=N` | да | Данные организации + пагинированные отзывы |
+
+## Структура БД
+
+- **organizations** — url, name, rating, ratings_count, reviews_count, status, error_message
+- **reviews** — organization_id, external_id, author, review_date, text, rating
+
+## Ограничения и что доделать
+
+- **Капча:** Яндекс может показать капчу при частых запросах. Парсер детектит и возвращает ошибку.
+- **Изменение API Яндекса:** разметка/формат SSR-состояния могут измениться — парсер сломается. Нужен мониторинг.
+- **Синхронный парсинг:** сейчас парсер вызывается синхронно в HTTP-запросе. Для продакшена лучше вынести в очередь (queue/job), чтобы избежать таймаутов.
+- **Тесты:** покрыты минимально (только стандартные example-тесты). Нужно добавить тесты на контроллеры и парсер.
+- **UI:** минимальный, без адаптивной вёрстки и состояний «пусто».
+- **Парсер URL:** принимает только формат `/org/<slug>/<id>/`, UUID-формат (`/org/<uuid>/`) пока не поддерживается.

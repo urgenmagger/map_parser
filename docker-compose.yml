@@ -59,7 +59,9 @@ services:
       - ./:/var/www
     ports:
       - "5173:5173"
-    command: ["sleep", "infinity"]
+      - "3000:3000"
+    environment:
+      PUPPETEER_EXECUTABLE_PATH: /usr/bin/chromium-browser
     networks:
       - map-network
 

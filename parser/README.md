@@ -1,6 +1,6 @@
 # Yandex Maps Org Parser (PoC)
 
-Парсинг карточки организации Яндекс.Карт через headless Chromium (Puppeteer).
+Парсинг карточки организации и отзывов Яндекс.Карт через headless Chromium (Puppeteer).
 
 ## Установка
 
@@ -9,64 +9,94 @@ cd parser
 npm install
 ```
 
-## Запуск
+## Скрипты
+
+### `yandex-probe.js` — метаданные организации
 
 ```bash
 node yandex-probe.js "https://yandex.ru/maps/org/<slug>/<id>/"
 ```
 
-Вывод — JSON в stdout.
+Извлекает `name, address, coordinates, phones, website, rating, categories, workingTimeText, metro, photos, featureGroups, aspects…` из SSR-состояния.
 
-## Принцип работы
+### `yandex-reviews-probe.js` — отзывы
 
-1. Открывает headless Chromium, заходит на страницу организации (ждёт `domcontentloaded`).
-2. Извлекает `<script class="state-view">` — SSR-состояние, встроенное в HTML.
-3. Если в `stack[].results.items` есть данные организации — парсит их напрямую.
-4. Иначе ждёт 3 секунды и делает fallback на парсинг DOM (классы `.business-card-*` и т.д.).
-5. Выводит JSON, закрывает браузер.
+```bash
+node yandex-reviews-probe.js "https://yandex.ru/maps/org/<slug>/<id>/" [limit=600]
+```
 
-## Структура вывода
+Собирает отзывы через API-перехват при скролле страницы.
 
-При успехе (`_source: "ssr"`):
+**Принцип работы:**
+1. Открывает `/reviews/` страницу организации.
+2. Из SSR `state-view` берёт первые 50 отзывов + метаданные организации.
+3. Скроллит контейнер `scroll__container`, чтобы триггерить IntersectionObserver.
+4. Перехватывает ответы `fetchReview` API — каждая пачка содержит до 50 отзывов.
+5. Продолжает скролл, пока не наберёт лимит или не закончатся страницы.
+
+**Структура вывода:**
 
 ```json
 {
-  "name": "...",
-  "address": "...",
-  "coordinates": [lat, lon],
-  "phones": [{ "formatted": "...", "value": "..." }],
-  "website": "...",
-  "socialLinks": [{ "type": "...", "url": "..." }],
-  "rating": 4.9,
-  "ratingCount": 19077,
-  "reviewsCount": 8771,
-  "categories": ["...", "..."],
-  "workingTimeText": "...",
-  "workingTime": [ ... ],
-  "currentWorkingStatus": { ... },
-  "metro": [{ "name": "...", "distance": "..." }],
-  "photosCount": 499,
-  "photos": [{ "alt": "...", "url": "..." }],
-  "featureGroups": [ ... ],
-  "businessProperties": { ... },
-  "aspects": [ ... ],
-  "sources": [ ... ],
-  "_source": "ssr",
-  "_orgId": "..."
+  "success": true,
+  "meta": {
+    "name": "Dr. Живаго",
+    "address": "Москва, Моховая улица, 15/1с1",
+    "coordinates": [55.75673, 37.614156],
+    "phones": [{ "formatted": "+7 (499) 922-01-00", "value": "+74999220100" }],
+    "website": "http://www.drzhivago.ru/",
+    "rating": 4.9,
+    "ratingCount": 19077,
+    "reviewsCount": 8771,
+    "categories": ["Ресторан", "кафе"],
+    "workingTimeText": "пн-чт круглосуточно; ...",
+    "seoname": "dr_zhivago"
+  },
+  "reviews": [
+    {
+      "reviewId": "1OTYrjL0qZT0i1F7ttFlOChgj5_dElx",
+      "author": "Сария",
+      "authorPublicId": "sariaibatullina",
+      "date": "2026-02-27T11:29:46.439Z",
+      "text": "Завтрак с видом на Красную площадь...",
+      "rating": 5,
+      "reactions": { "likes": 6, "dislikes": 2, "userReaction": "NONE" },
+      "businessComment": "Добрый день! Спасибо за отличный отзыв!"
+    }
+  ],
+  "fetchedReviews": 100,
+  "expectedReviewsCount": 8771,
+  "hasMore": true,
+  "pagesScrolled": 1,
+  "totalPages": 176,
+  "method": "scroll+api-intercept"
 }
 ```
 
-При неудаче:
+При ошибке/капче:
 
 ```json
 {
-  "notFound": true,
-  "_source": "dom"
+  "success": false,
+  "error": "Captcha or bot detection triggered"
 }
 ```
 
-## Ограничения
+## API эндпоинт отзывов
 
-- Нужен Chromium (скачивается автоматически при `npm install`, ≈300 МБ).
-- Первый запуск холодный — 3–5 секунд на загрузку браузера, 2–4 секунды на загрузку страницы.
-- Если URL редиректит на общий `yandex.ru/maps/?orgpage[id]=...`, SSR может не содержать данных, и DOM-фолбэк будет пробовать парсить уже после редиректа.
+Обнаруженный в процессе исследования:
+
+```
+/maps/api/business/fetchReviews?ajax=1
+  &businessId=<id>
+  &csrfToken=<token>
+  &locale=ru_RU
+  &page=<N>
+  &pageSize=50
+  &ranking=by_relevance_org
+  &reqId=<reqId>
+  &s=<random>
+  &sessionId=<sessionId>
+```
+
+CSRF-токен привязан к браузерной сессии — вызов извне браузера возвращает 400. Поэтому сбор реализован через перехват ответов внутри сессии Puppeteer.
